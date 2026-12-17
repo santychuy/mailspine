@@ -1,0 +1,11 @@
+name: Feature request
+description: Something you need the engine to do
+labels: [enhancement]
+body:
+  - type: textarea
+    id: need
+    attributes:
+      label: What are you trying to do?
+      description: Describe the problem first. A proposed solution is welcome after that.
+    validations:
+      required: true

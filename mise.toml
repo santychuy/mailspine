@@ -1,0 +1,38 @@
+[tools]
+ast-grep = "0.51.4"
+cargo-deny = "0.22.3"
+cocogitto = "7.0.0"
+lefthook = "2.3.1"
+
+# Installs the Git hooks from lefthook.yml whenever tools are installed.
+[hooks]
+postinstall = "lefthook install"
+
+[tasks.dev]
+description = "Run mailspine with debug logs"
+env = { MAILSPINE_LOG = "debug" }
+raw = true
+run = "cargo run -p mailspine"
+
+[tasks.fmt]
+description = "Format the code"
+run = "cargo fmt --all"
+
+[tasks.lint]
+description = "Run Clippy with warnings as errors"
+run = "cargo clippy --workspace --all-targets --all-features -- -D warnings"
+
+[tasks.advisories]
+description = "Check dependencies for known vulnerabilities"
+run = "cargo deny check advisories"
+
+[tasks.check]
+description = "The full pull request gate: formatting, project rules, lints, tests, dependency policy"
+run = [
+    "cargo fmt --all --check",
+    "ast-grep test --skip-snapshot-tests",
+    "ast-grep scan",
+    "mise run lint",
+    "cargo test --workspace --all-features",
+    "cargo deny check bans licenses sources",
+]

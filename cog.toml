@@ -1,0 +1,2 @@
+# Conventional Commits settings for `cog verify` (run by the commit-msg hook).
+ignore_merge_commits = true

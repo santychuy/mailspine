@@ -1,0 +1,10 @@
+[package]
+name = "mailspine-core"
+description = "The Mailspine engine: accounts, sync, sending and events, with no UI or transport of its own."
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[lints]
+workspace = true

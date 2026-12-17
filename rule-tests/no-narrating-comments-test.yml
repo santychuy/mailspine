@@ -1,0 +1,11 @@
+id: no-narrating-comments
+valid:
+  - '// UIDVALIDITY changes when the server rebuilds the folder'
+  - '// A fixed-size buffer keeps the parser free of allocation'
+  - '/// Sends the message and returns the job id.'
+invalid:
+  - '// Fixed the retry bug'
+  - '// Added validation for empty folders'
+  - '// This now handles all cases'
+  - '/// Updated to use the new cursor'
+  - '/* Refactored for clarity */'

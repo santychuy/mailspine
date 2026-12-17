@@ -1,0 +1,19 @@
+# Git hooks. Installed by `mise install` (or `lefthook install`).
+# Commands go through `mise exec` so they work in shells where mise is not activated.
+
+commit-msg:
+  commands:
+    conventional-commit:
+      run: mise exec -- cog verify --file {1}
+
+pre-commit:
+  commands:
+    fmt:
+      run: cargo fmt --all --check
+    rules:
+      run: mise exec -- ast-grep scan
+
+pre-push:
+  commands:
+    lint:
+      run: mise run lint

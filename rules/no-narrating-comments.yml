@@ -1,0 +1,12 @@
+id: no-narrating-comments
+language: Rust
+severity: error
+message: This comment narrates a change or claims the code is correct.
+note: |
+  Delete it. What changed belongs in the commit message, and proof belongs in a test.
+  Keep a comment only for context the code cannot show. See "Unsolicited writing" in AGENTS.md.
+rule:
+  any:
+    - kind: line_comment
+    - kind: block_comment
+  regex: '(?i)^(//[/!]?|/\*[*!]?)\s*(added|fixed|updated|refactored)\b|\bnow (handles|supports|uses|returns|works)\b|\b(handles all (edge )?cases|as requested|should now work)\b'

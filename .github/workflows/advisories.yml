@@ -1,0 +1,21 @@
+name: Advisories
+
+# Separate from CI because a new advisory can fail without any code change.
+on:
+  schedule:
+    - cron: "17 6 * * *"
+  pull_request:
+    paths: [Cargo.lock]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  advisories:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - run: rustup toolchain install
+      - uses: jdx/mise-action@v5
+      - run: mise run advisories

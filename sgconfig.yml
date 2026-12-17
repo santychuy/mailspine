@@ -1,0 +1,5 @@
+# Project lint rules, run by ast-grep in `mise run check`.
+ruleDirs:
+  - rules
+testConfigs:
+  - testDir: rule-tests
