@@ -1,0 +1,43 @@
+name: Release
+run-name: Release (${{ inputs.stage }})
+
+on:
+  workflow_dispatch:
+    inputs:
+      stage:
+        description: How ready this release is
+        type: choice
+        options: [alpha, beta, stable]
+        default: alpha
+        required: true
+
+permissions:
+  contents: write
+  actions: read
+
+concurrency:
+  group: release
+
+jobs:
+  release:
+    if: ${{ github.ref == 'refs/heads/main' }}
+    runs-on: ubuntu-latest
+    env:
+      GH_TOKEN: ${{ github.token }}
+      STAGE: ${{ inputs.stage }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+      - uses: jdx/mise-action@v5
+      - name: Require green CI on this commit
+        run: |
+          result=$(gh run list --workflow ci.yml --commit "$GITHUB_SHA" --event push --limit 1 --json conclusion --jq '.[0].conclusion')
+          echo "CI: ${result:-not finished}"
+          test "$result" = success
+      - name: Publish
+        run: |
+          version=$(scripts/next-version.sh "$STAGE")
+          flags=(--title "$version" --target "$GITHUB_SHA" --generate-notes --fail-on-no-commits)
+          if [ "$STAGE" != stable ]; then flags+=(--prerelease); fi
+          gh release create "$version" "${flags[@]}"
