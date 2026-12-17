@@ -55,6 +55,7 @@ A Cargo workspace. Dependencies point inward: the executable depends on the engi
 - `crates/mailspine-core`: the engine library. Accounts, sync, sending, events. No command line, HTTP or UI code.
 - `crates/mailspine`: the `mailspine` executable. Runs the engine as a service and provides the command line.
 - `rules/`: our own lint rules, one ast-grep YAML file each. `rule-tests/` holds the cases for each rule. `sgconfig.yml` points ast-grep at both.
+- `scripts/`: helpers that a workflow and a person both run.
 - `docs/overview.md`: the public technical overview. Keep it in step with Decisions below.
 Add a new crate only when a real boundary appears (for example a second consumer of the same code), not in advance.
 
@@ -80,11 +81,26 @@ Fast, free checks run locally. Heavy work runs in CI, which is the only gate tha
 | Pull request | `mise run check`, and the title as a Conventional Commit | CI |
 | Pull request that changes `Cargo.lock`, and daily | Known vulnerabilities (`mise run advisories`) | CI |
 | Push to `main` | `mise run check`, and the tests on macOS | CI |
+| Release, started by the maintainer | Version, tag, and release notes | CI |
 
 - **Do not repeat what a later stage covers.** Test what you changed, let the hooks do their part, and leave the full suite to CI.
 - **A change is done when CI is green.**
 - **Hooks stay fast.** Commit hooks never compile. If the push hook becomes slow enough that people want to skip it, move that check to CI only.
 - **A check that can fail without a code change does not block pull requests.** It runs on a schedule.
+
+### Releases
+
+The maintainer starts a release and picks its stage. Everything else is automatic: `gh workflow run release.yml -f stage=alpha`, or the Release workflow on GitHub.
+
+- **Never pick or edit a version by hand.** The workflow works it out from the tags and commits. `scripts/next-version.sh alpha` previews it.
+- **The Git tag is the version.** `Cargo.toml` stays at `0.0.0`.
+- **Agents do not start a release** unless the maintainer asks for it.
+- **The maintainer decides when the stage changes:**
+  - Alpha: receiving, reading, and sending work end to end, and sync errors are visible.
+  - Beta: upgrades keep user data, and it has run unattended for weeks on real accounts.
+  - Stable: no known bug that loses data, sends twice, or exposes credentials.
+
+What each stage promises to users is in `docs/overview.md`.
 
 ### Enforced and unenforced rules
 
@@ -201,6 +217,7 @@ Do not write text nobody asked for. Models tend to fill source files with commen
 - **Built for agents first.** Humans still need to read and act on mail, so offering desktop and mobile UIs is our job as a project, later, on top of the engine.
 - **Client technology is undecided** and must not block or shape engine work.
 - **Fast checks run locally, heavy checks run in CI, and CI decides what merges.** See What runs where.
+- **Three stages toward 1.0: alpha, beta, stable.** Versions are automatic, and the maintainer picks the stage. See Releases.
 - **Linux on pull requests, macOS on `main`.** Windows is not tested yet.
 - **Not used, on purpose:** coverage targets, benchmarks, semver checks, and merge queues.
 - **Our own lint rules use Clippy's ban lists and ast-grep.** Dylint only if a rule ever needs type information.

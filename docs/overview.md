@@ -30,6 +30,18 @@ The first version connects existing mailboxes over IMAP and SMTP. It is not a ma
 2. Microsoft, Google, Yahoo and other providers with their own sign-in and approval
 3. Desktop and mobile clients
 
+## Versions
+
+The version says how ready Mailspine is:
+
+| Stage | Version | What you can expect |
+|---|---|---|
+| Alpha | `1.0.0-alpha.1` | Try it with a test account. Anything can change and data may be reset. |
+| Beta | `1.0.0-beta.1` | Usable with a real account. Upgrades keep your data, but keep backups. |
+| Stable | `1.0.0` | Safe to rely on. Breaking changes only come with a new major version. |
+
+Nothing has been released yet. The first release will be an alpha.
+
 ## Still open
 
 The IMAP and SMTP libraries, the storage design, the public API and the client technology are not decided yet. Decisions are recorded in [AGENTS.md](../AGENTS.md) as they are made.
