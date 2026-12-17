@@ -13,6 +13,8 @@ jobs:
     steps:
       - uses: actions/checkout@v7
       - uses: jdx/mise-action@v5
+      # cog crashes when Git has no user name and email.
+      - run: git config --global user.name ci && git config --global user.email ci@localhost
       - run: mise exec -- cog verify "$TITLE"
         env:
           TITLE: ${{ github.event.pull_request.title }}
