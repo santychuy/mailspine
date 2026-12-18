@@ -53,6 +53,23 @@ pub struct Server {
     pub security: Security,
 }
 
+impl Server {
+    pub(crate) fn refuse_plaintext_off_loopback(&self) -> Result<()> {
+        let loopback = self.host.eq_ignore_ascii_case("localhost")
+            || self
+                .host
+                .parse::<std::net::IpAddr>()
+                .is_ok_and(|ip| ip.is_loopback());
+        if self.security == Security::None && !loopback {
+            return Err(Error::Invalid(format!(
+                "{} without encryption is allowed only on a loopback address",
+                self.host
+            )));
+        }
+        Ok(())
+    }
+}
+
 /// What a caller supplies to connect an account. Has no `Debug` so the password cannot be logged.
 #[derive(Clone)]
 pub struct NewAccount {

@@ -4,15 +4,39 @@
 //! and events. This crate has no command line, HTTP server or UI of its own;
 //! those are thin layers in other crates that call into it.
 
+mod imap;
 pub mod model;
+mod smtp;
 mod store;
 
 use std::path::Path;
+use std::time::Duration;
 
 use rusqlite::params;
 
-use model::{Account, Error, Event, Result, Timestamp};
+use model::{Account, Error, Event, EventKind, NewAccount, Result, Server, Timestamp};
 use store::Store;
+
+/// The longest wait for any single network step: connecting, a handshake, or one server reply.
+pub(crate) const TIMEOUT: Duration = Duration::from_secs(60);
+
+/// Server text kept in an error: one status line is useful, more could carry mail content.
+pub(crate) fn server_text(text: &str) -> String {
+    const MAX: usize = 200;
+    match text.char_indices().nth(MAX) {
+        Some((end, _)) => format!("{}...", &text[..end]),
+        None => text.to_owned(),
+    }
+}
+
+pub(crate) async fn within<F: Future>(future: F) -> Result<F::Output> {
+    tokio::time::timeout(TIMEOUT, future).await.map_err(|_| {
+        Error::Network(format!(
+            "the server did not answer within {}s",
+            TIMEOUT.as_secs()
+        ))
+    })
+}
 
 /// A handle to one engine and its data directory. Cheap to clone; clones share everything.
 #[derive(Clone)]
@@ -29,6 +53,83 @@ impl Engine {
         Ok(Self {
             store: Store::open(data_dir).await?,
         })
+    }
+
+    /// Connects a mail account. Logs in to its IMAP and SMTP servers first and stores
+    /// nothing unless both accept the credentials.
+    ///
+    /// # Errors
+    /// `Invalid` for bad input or an email already connected, and `Auth`, `Network` or
+    /// `Protocol` when a server fails, with the error naming which one.
+    pub async fn add_account(&self, new: NewAccount) -> Result<Account> {
+        let new = validate(new)?;
+        let email = new.email.clone();
+        let exists = self
+            .store
+            .call(move |conn| {
+                conn.query_row(
+                    "SELECT EXISTS (SELECT 1 FROM accounts WHERE email = ?1)",
+                    [email],
+                    |row| row.get::<_, bool>(0),
+                )
+            })
+            .await?;
+        if exists {
+            return Err(duplicate(&new.email));
+        }
+        let session = imap::connect(&new.imap, &new.username, &new.password)
+            .await
+            .map_err(|e| naming("IMAP", &new.imap, e))?;
+        session.logout().await;
+        let conn = smtp::connect(&new.smtp, &new.username, &new.password)
+            .await
+            .map_err(|e| naming("SMTP", &new.smtp, e))?;
+        smtp::quit(conn).await;
+
+        let email = new.email.clone();
+        let id = self
+            .store
+            .call(move |conn| {
+                let tx = store::write(conn)?;
+                let inserted = tx.execute(
+                    "INSERT INTO accounts (email, name, username, imap_host, imap_port, imap_security, \
+                     smtp_host, smtp_port, smtp_security, state, created_at) \
+                     VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11) ON CONFLICT (email) DO NOTHING",
+                    params![
+                        new.email,
+                        new.name,
+                        new.username,
+                        new.imap.host,
+                        new.imap.port,
+                        store::to_text(new.imap.security),
+                        new.smtp.host,
+                        new.smtp.port,
+                        store::to_text(new.smtp.security),
+                        store::to_text(model::AccountState::Ok),
+                        Timestamp::now().0,
+                    ],
+                )?;
+                if inserted == 0 {
+                    return Ok(None);
+                }
+                let id = tx.last_insert_rowid();
+                tx.execute(
+                    "INSERT INTO account_secrets (account_id, password) VALUES (?1, ?2)",
+                    params![id, new.password],
+                )?;
+                store::insert_event(
+                    &tx,
+                    id,
+                    EventKind::AccountState,
+                    &serde_json::json!({ "state": model::AccountState::Ok, "error": null }),
+                )?;
+                tx.commit()?;
+                Ok(Some(id))
+            })
+            .await?
+            .ok_or_else(|| duplicate(&email))?;
+        tracing::info!(account_id = id, "account added");
+        self.account(id).await
     }
 
     /// Every connected account, oldest first.
@@ -95,5 +196,58 @@ impl Engine {
                 .collect()
             })
             .await
+    }
+}
+
+fn validate(mut new: NewAccount) -> Result<NewAccount> {
+    new.email = new.email.trim().to_owned();
+    new.username = new.username.trim().to_owned();
+    new.name = new
+        .name
+        .map(|name| name.trim().to_owned())
+        .filter(|name| !name.is_empty());
+    let well_formed = new
+        .email
+        .split_once('@')
+        .is_some_and(|(local, domain)| !local.is_empty() && !domain.is_empty())
+        && !new.email.contains(char::is_whitespace);
+    if !well_formed {
+        return Err(Error::Invalid(format!(
+            "{:?} is not an email address",
+            new.email
+        )));
+    }
+    if new.username.is_empty() || new.password.is_empty() {
+        return Err(Error::Invalid(
+            "a username and a password are required".into(),
+        ));
+    }
+    for (kind, server) in [("IMAP", &mut new.imap), ("SMTP", &mut new.smtp)] {
+        server.host = server.host.trim().to_owned();
+        if server.host.is_empty() || server.port == 0 {
+            return Err(Error::Invalid(format!(
+                "the {kind} server needs a host and a port"
+            )));
+        }
+        server
+            .refuse_plaintext_off_loopback()
+            .map_err(|e| naming(kind, server, e))?;
+    }
+    Ok(new)
+}
+
+fn duplicate(email: &str) -> Error {
+    Error::Invalid(format!("an account for {email} already exists"))
+}
+
+fn naming(kind: &str, server: &Server, error: Error) -> Error {
+    let at = |detail: String| format!("{kind} server {}:{}: {detail}", server.host, server.port);
+    match error {
+        Error::NotFound(d) => Error::NotFound(at(d)),
+        Error::Invalid(d) => Error::Invalid(at(d)),
+        Error::Auth(d) => Error::Auth(at(d)),
+        Error::Network(d) => Error::Network(at(d)),
+        Error::Protocol(d) => Error::Protocol(at(d)),
+        Error::Storage(d) => Error::Storage(at(d)),
     }
 }
