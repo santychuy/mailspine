@@ -5,7 +5,7 @@ use async_imap::imap_proto::{RequestId, Response, Status};
 use async_imap::{Client, Session};
 use rustls::ClientConfig;
 use rustls::pki_types::ServerName;
-use tokio::io::{AsyncRead, AsyncWrite};
+use tokio::io::{AsyncRead, AsyncWrite, AsyncWriteExt};
 use tokio::net::TcpStream;
 use tokio_rustls::TlsConnector;
 
@@ -71,6 +71,41 @@ impl Imap {
 
     pub(crate) fn is_usable(&self) -> bool {
         self.session.is_some()
+    }
+
+    /// Like `command`, for a command whose last argument is a literal, such as APPEND:
+    /// `command` is everything before the literal, and the literal size is added here.
+    pub(crate) async fn command_with_literal(
+        &mut self,
+        command: &str,
+        literal: &[u8],
+    ) -> Result<Vec<Response<'static>>> {
+        let mut session = self.take()?;
+        let tag = within(session.run_command(format!("{command} {{{}}}", literal.len())))
+            .await?
+            .map_err(imap_error)?;
+        let mut responses = Vec::new();
+        loop {
+            let response = next(&mut session).await?;
+            match &response {
+                Response::Continue { .. } => break,
+                Response::Done { tag: done, .. } if *done == tag => {
+                    return Err(refused(verb(command), &response));
+                }
+                _ => responses.push(response),
+            }
+        }
+        within(async {
+            let stream = session.get_mut();
+            stream.write_all(literal).await?;
+            stream.write_all(b"\r\n").await?;
+            stream.flush().await
+        })
+        .await?
+        .map_err(|e| network(&e))?;
+        let outcome = complete(&mut session, &tag, verb(command), responses).await?;
+        self.session = Some(session);
+        outcome
     }
 
     pub(crate) async fn logout(mut self) {

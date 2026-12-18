@@ -17,6 +17,7 @@ tokio-rustls.workspace = true
 rustls-native-certs.workspace = true
 lettre.workspace = true
 mail-parser.workspace = true
+mail-builder.workspace = true
 rusqlite.workspace = true
 
 [dev-dependencies]

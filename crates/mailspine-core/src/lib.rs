@@ -7,6 +7,7 @@
 mod imap;
 pub mod model;
 mod read;
+mod send;
 mod smtp;
 mod store;
 mod sync;
@@ -18,7 +19,7 @@ use rusqlite::params;
 
 use model::{
     Account, Error, Event, EventKind, Folder, Message, MessageQuery, MessageSummary, NewAccount,
-    Page, ReadOptions, Result, Server, SyncReport, Timestamp,
+    NewMessage, Page, ReadOptions, Result, SendJob, Server, SyncReport, Timestamp,
 };
 use store::Store;
 
@@ -233,6 +234,54 @@ impl Engine {
     /// `NotFound` for an unknown message.
     pub async fn message(&self, id: i64, options: ReadOptions) -> Result<Message> {
         read::message(&self.store, id, options).await
+    }
+
+    /// Stores a message to send as a queued job. Nothing is sent until it is delivered.
+    ///
+    /// # Errors
+    /// `NotFound` for an unknown account; `Invalid` for a message that cannot be sent.
+    pub async fn submit(&self, message: NewMessage) -> Result<SendJob> {
+        send::submit(&self.store, message).await
+    }
+
+    /// Attempts a queued send now and returns the job with its outcome. A job that is not
+    /// queued is returned unchanged.
+    ///
+    /// # Errors
+    /// `NotFound` for an unknown send.
+    pub async fn deliver(&self, send_id: i64) -> Result<SendJob> {
+        send::deliver(&self.store, send_id).await
+    }
+
+    /// The most recent sends of an account, newest first, at most `limit` (capped at 100).
+    ///
+    /// # Errors
+    /// `NotFound` for an unknown account.
+    pub async fn sends(&self, account_id: i64, limit: u32) -> Result<Vec<SendJob>> {
+        send::sends(&self.store, account_id, limit).await
+    }
+
+    /// # Errors
+    /// `NotFound` for an unknown send.
+    pub async fn send(&self, id: i64) -> Result<SendJob> {
+        send::send(&self.store, id).await
+    }
+
+    /// Queues a failed send again. A send whose outcome is unknown is queued only when
+    /// `resend_unknown` is true, since it may already have been delivered.
+    ///
+    /// # Errors
+    /// `NotFound` for an unknown send; `Invalid` when its status does not allow a retry.
+    pub async fn retry_send(&self, id: i64, resend_unknown: bool) -> Result<SendJob> {
+        send::retry_send(&self.store, id, resend_unknown).await
+    }
+
+    /// Attempts every queued send and returns how many were attempted.
+    ///
+    /// # Errors
+    /// `Storage` when the database fails.
+    pub async fn deliver_queued(&self) -> Result<u32> {
+        send::deliver_queued(&self.store).await
     }
 }
 
