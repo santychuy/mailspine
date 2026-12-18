@@ -8,6 +8,7 @@ mod imap;
 pub mod model;
 mod read;
 mod send;
+mod service;
 mod smtp;
 mod store;
 mod sync;
@@ -282,6 +283,15 @@ impl Engine {
     /// `Storage` when the database fails.
     pub async fn deliver_queued(&self) -> Result<u32> {
         send::deliver_queued(&self.store).await
+    }
+
+    /// Runs the engine as a service: keeps every account synced and delivers queued sends,
+    /// until `shutdown` completes.
+    ///
+    /// # Errors
+    /// `Storage` when the database fails.
+    pub async fn run(&self, shutdown: impl Future<Output = ()> + Send) -> Result<()> {
+        service::run(self, shutdown).await
     }
 }
 
