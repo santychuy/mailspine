@@ -8,7 +8,7 @@ use clap::{Args, Parser, Subcommand, ValueEnum};
 use mailspine_core::Engine;
 use mailspine_core::model::{
     Error, MessageQuery, NewAccount, NewMessage, Permission, ReadOptions, Result, Security,
-    SendStatus, Server,
+    SendJob, SendStatus, Server,
 };
 
 use crate::output;
@@ -70,6 +70,12 @@ enum AccountCommand {
         /// Account id or email
         account: String,
     },
+    /// Set what the engine may do for an account. Applies to sends already queued
+    SetPermission {
+        /// Account id or email
+        account: String,
+        level: Level,
+    },
 }
 
 #[derive(Args)]
@@ -96,6 +102,29 @@ struct AddArgs {
     /// Read the password from standard input instead of `MAILSPINE_PASSWORD`
     #[arg(long)]
     password_stdin: bool,
+    #[arg(long, value_enum, default_value_t = Level::Approval)]
+    permission: Level,
+}
+
+#[derive(Clone, Copy, ValueEnum)]
+enum Level {
+    /// Nothing is sent
+    #[value(alias = "read_only")]
+    ReadOnly,
+    /// Each send waits for `sends approve`
+    Approval,
+    /// Sends go out without asking
+    Full,
+}
+
+impl From<Level> for Permission {
+    fn from(level: Level) -> Self {
+        match level {
+            Level::ReadOnly => Self::ReadOnly,
+            Level::Approval => Self::Approval,
+            Level::Full => Self::Full,
+        }
+    }
 }
 
 #[derive(Clone, Copy, ValueEnum)]
@@ -184,6 +213,14 @@ enum SendsCommand {
     Show {
         id: i64,
     },
+    /// Approve a send held for approval and deliver it
+    Approve {
+        id: i64,
+    },
+    /// Reject a send held for approval, so it is never sent
+    Reject {
+        id: i64,
+    },
     /// Queue a failed send again and deliver it
     Retry {
         id: i64,
@@ -217,6 +254,11 @@ pub async fn run(cli: Cli) -> Result<ExitCode> {
             let id = resolve(&engine, Some(account)).await?;
             engine.remove_account(id).await?;
             output::print(json, &(), |()| format!("removed account {id}"));
+        }
+        Command::Account(AccountCommand::SetPermission { account, level }) => {
+            let id = resolve(&engine, Some(account)).await?;
+            let account = engine.set_permission(id, level.into()).await?;
+            output::print(json, &account, output::account);
         }
         Command::Sync { account } => {
             let id = resolve(&engine, account).await?;
@@ -253,10 +295,7 @@ pub async fn run(cli: Cli) -> Result<ExitCode> {
             let message = new_message(&engine, args).await?;
             let queued = engine.submit(message).await?;
             let job = engine.deliver(queued.id).await?;
-            output::print(json, &job, output::job);
-            if matches!(job.status, SendStatus::Failed | SendStatus::Unknown) {
-                return Ok(ExitCode::FAILURE);
-            }
+            return Ok(delivered(json, &job));
         }
         Command::Sends(SendsCommand::List { account, limit }) => {
             let id = resolve(&engine, account).await?;
@@ -265,13 +304,18 @@ pub async fn run(cli: Cli) -> Result<ExitCode> {
         Command::Sends(SendsCommand::Show { id }) => {
             output::print(json, &engine.send(id).await?, output::job);
         }
+        Command::Sends(SendsCommand::Approve { id }) => {
+            engine.approve_send(id).await?;
+            let job = engine.deliver(id).await?;
+            return Ok(delivered(json, &job));
+        }
+        Command::Sends(SendsCommand::Reject { id }) => {
+            output::print(json, &engine.reject_send(id).await?, output::job);
+        }
         Command::Sends(SendsCommand::Retry { id, resend_unknown }) => {
             engine.retry_send(id, resend_unknown).await?;
             let job = engine.deliver(id).await?;
-            output::print(json, &job, output::job);
-            if matches!(job.status, SendStatus::Failed | SendStatus::Unknown) {
-                return Ok(ExitCode::FAILURE);
-            }
+            return Ok(delivered(json, &job));
         }
         Command::Events { after, limit } => {
             output::print(json, &engine.events(after, limit).await?, |e| {
@@ -281,6 +325,15 @@ pub async fn run(cli: Cli) -> Result<ExitCode> {
         Command::Serve => engine.run(shutdown()).await?,
     }
     Ok(ExitCode::SUCCESS)
+}
+
+fn delivered(json: bool, job: &SendJob) -> ExitCode {
+    output::print(json, job, output::job);
+    if matches!(job.status, SendStatus::Failed | SendStatus::Unknown) {
+        ExitCode::FAILURE
+    } else {
+        ExitCode::SUCCESS
+    }
 }
 
 fn invalid(detail: impl Into<String>) -> Error {
@@ -337,7 +390,7 @@ fn new_account(args: AddArgs) -> Result<NewAccount> {
             port: args.smtp_port,
             security: args.smtp_security.into(),
         },
-        permission: Permission::Approval,
+        permission: args.permission.into(),
     })
 }
 

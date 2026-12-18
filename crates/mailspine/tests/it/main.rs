@@ -66,6 +66,19 @@ fn an_engine_error_with_json_prints_the_error_object() {
 }
 
 #[test]
+fn permission_levels_are_named_as_documented() {
+    let dir = Dir::new("levels");
+    for level in ["read-only", "read_only", "approval", "full"] {
+        let out = dir.run(&["account", "set-permission", "99", level]);
+        assert_eq!(
+            out.status.code(),
+            Some(1),
+            "{level} is accepted, then the account is not found"
+        );
+    }
+}
+
+#[test]
 fn bad_arguments_exit_with_2() {
     let out = Dir::new("args").run(&["send"]);
     assert_eq!(out.status.code(), Some(2));
