@@ -68,6 +68,7 @@ Tools are pinned: the Rust toolchain in `rust-toolchain.toml`, other tools in `m
 - `mise run check`: the full pull request gate (formatting, our own lint rules, Clippy, all tests, dependency policy). CI runs it; run it locally only to reproduce a CI failure or after a change that cuts across crates.
 - `mise run fmt`: format the code.
 - `mise run dev`: run the executable with debug logs.
+- `cargo run -p mailspine -- <command>`: drive the engine. `--help` lists the commands; the data directory is `~/.mailspine` or `MAILSPINE_DATA_DIR`.
 
 ### What runs where
 
@@ -221,7 +222,16 @@ Do not write text nobody asked for. Models tend to fill source files with commen
 - **Linux on pull requests, macOS on `main`.** Windows is not tested yet.
 - **Not used, on purpose:** coverage targets, benchmarks, semver checks, and merge queues.
 - **Our own lint rules use Clippy's ban lists and ast-grep.** Dylint only if a rule ever needs type information.
+- **Accounts are generic.** An account is a host, port and security mode for IMAP and for SMTP, plus a username and password. The engine has no provider-specific code. A connection without TLS is accepted only to a loopback address.
+- **Libraries, chosen by a hands-on trial against Dovecot and Mailpit:** `async-imap` for IMAP, the low-level connection of `lettre` for SMTP, `mail-parser` and `mail-builder` for messages, `rusqlite` with bundled SQLite for storage, and `rustls` with aws-lc-rs and the operating system's root certificates. `io-imap` is the fallback if `async-imap` holds sync back.
+- **Do not enable `rustls-platform-verifier`, `webpki-roots` or lettre's `builder` feature.** Each pulls a license that `deny.toml` rejects.
+- **The engine does not trust a library's success on its own.** An IMAP command counts as done only when its tagged OK was read, every network wait has our own timeout, and a connection is dropped after any error. The trial showed both mail libraries can otherwise hang forever or report a cut-short answer as complete.
+- **One SQLite file in the data directory holds everything,** raw messages included. The account password is in it too for now, readable only by its owner; it moves to the operating system keychain before beta.
+- **The command line works directly on the data directory.** The service and every other command share the database, so nothing needs a network API yet. An HTTP API comes before the first client that cannot share a directory.
+- **A send is all or nothing.** If the server rejects any recipient, nothing is sent. A send whose outcome is unknown is retried only when the caller asks for exactly that.
 
 ## Status
 
-Early stage. The workspace is scaffolded and the tooling runs, but there is no engine code yet.
+Pre-alpha. The engine connects a generic IMAP/SMTP account, syncs folders and messages, reads messages, sends through inspectable jobs, records events, and runs as a service that reacts to new mail. It has been run end to end against a local Dovecot and Mailpit, and against a Namecheap Private Email mailbox.
+
+Still missing for alpha: permissions, webhooks, MCP, attachment download, and finding an account's servers from its email address.
