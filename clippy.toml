@@ -1,1 +1,4 @@
 allow-unwrap-in-tests = true
+disallowed-methods = [
+    { path = "rusqlite::Connection::transaction", reason = "use store::write, which takes the write lock up front so a concurrent writer is waited for" },
+]

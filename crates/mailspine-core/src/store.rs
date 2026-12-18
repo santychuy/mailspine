@@ -1,0 +1,151 @@
+use std::path::Path;
+use std::sync::{Arc, Mutex, PoisonError};
+use std::time::Duration;
+
+use rusqlite::{Connection, OptionalExtension, Row, Transaction, TransactionBehavior};
+use serde::de::DeserializeOwned;
+
+use crate::model::{Account, AccountState, Error, Result, Server, Timestamp};
+
+const MIGRATIONS: &[&str] = &[include_str!("schema.sql")];
+
+#[derive(Clone)]
+pub(crate) struct Store {
+    conn: Arc<Mutex<Connection>>,
+}
+
+impl Store {
+    pub(crate) async fn open(dir: &Path) -> Result<Self> {
+        let dir = dir.to_owned();
+        let conn = tokio::task::spawn_blocking(move || open_blocking(&dir))
+            .await
+            .map_err(|e| Error::Storage(e.to_string()))??;
+        Ok(Self {
+            conn: Arc::new(Mutex::new(conn)),
+        })
+    }
+
+    /// Runs `f` with the connection on a blocking thread. Database errors become `Error::Storage`;
+    /// return `Ok(Err(..))` from `f` for any other error and flatten it with `??`.
+    pub(crate) async fn call<T, F>(&self, f: F) -> Result<T>
+    where
+        T: Send + 'static,
+        F: FnOnce(&mut Connection) -> rusqlite::Result<T> + Send + 'static,
+    {
+        let conn = Arc::clone(&self.conn);
+        tokio::task::spawn_blocking(move || {
+            // A panic inside a closure rolls its transaction back, so the connection stays usable.
+            let mut conn = conn.lock().unwrap_or_else(PoisonError::into_inner);
+            f(&mut conn)
+        })
+        .await
+        .map_err(|e| Error::Storage(e.to_string()))?
+        .map_err(|e| Error::Storage(e.to_string()))
+    }
+}
+
+fn open_blocking(dir: &Path) -> Result<Connection> {
+    let path = dir.join("mailspine.db");
+    create_private(dir, &path)
+        .map_err(|e| Error::Storage(format!("cannot create {}: {e}", path.display())))?;
+    migrate(&path).map_err(|e| Error::Storage(format!("{}: {e}", path.display())))?
+}
+
+#[cfg(unix)]
+fn create_private(dir: &Path, file: &Path) -> std::io::Result<()> {
+    use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt};
+    std::fs::DirBuilder::new()
+        .recursive(true)
+        .mode(0o700)
+        .create(dir)?;
+    std::fs::OpenOptions::new()
+        .create(true)
+        .append(true)
+        .mode(0o600)
+        .open(file)
+        .map(drop)
+}
+
+#[cfg(not(unix))]
+fn create_private(dir: &Path, _file: &Path) -> std::io::Result<()> {
+    std::fs::create_dir_all(dir)
+}
+
+fn migrate(path: &Path) -> rusqlite::Result<Result<Connection>> {
+    let mut conn = Connection::open(path)?;
+    conn.busy_timeout(Duration::from_secs(10))?;
+    conn.query_row("PRAGMA journal_mode = WAL", [], |row| {
+        row.get::<_, String>(0)
+    })?;
+    conn.execute_batch("PRAGMA foreign_keys = ON")?;
+    let tx = write(&mut conn)?;
+    let version: i64 = tx.query_row("PRAGMA user_version", [], |row| row.get(0))?;
+    let version = usize::try_from(version).unwrap_or(usize::MAX);
+    if version > MIGRATIONS.len() {
+        return Ok(Err(Error::Storage(format!(
+            "the database has schema version {version}, newer than this engine supports"
+        ))));
+    }
+    for (done, sql) in MIGRATIONS.iter().enumerate().skip(version) {
+        tx.execute_batch(sql)?;
+        tx.execute_batch(&format!("PRAGMA user_version = {}", done + 1))?;
+        tracing::info!(version = done + 1, "database migrated");
+    }
+    tx.commit()?;
+    Ok(Ok(conn))
+}
+
+/// Starts a transaction that may write. It takes the write lock up front: a deferred transaction
+/// that reads and then writes fails at once, without waiting, when another connection wrote meanwhile.
+pub(crate) fn write(conn: &mut Connection) -> rusqlite::Result<Transaction<'_>> {
+    conn.transaction_with_behavior(TransactionBehavior::Immediate)
+}
+
+pub(crate) fn get_enum<T: DeserializeOwned>(row: &Row<'_>, idx: usize) -> rusqlite::Result<T> {
+    let text: String = row.get(idx)?;
+    serde_json::from_value(serde_json::Value::String(text)).map_err(|e| {
+        rusqlite::Error::FromSqlConversionFailure(idx, rusqlite::types::Type::Text, Box::new(e))
+    })
+}
+
+const ACCOUNT_COLUMNS: &str = "id, email, name, username, imap_host, imap_port, imap_security, \
+     smtp_host, smtp_port, smtp_security, state, last_error, synced_at";
+
+fn account_from_row(row: &Row<'_>) -> rusqlite::Result<Account> {
+    Ok(Account {
+        id: row.get(0)?,
+        email: row.get(1)?,
+        name: row.get(2)?,
+        username: row.get(3)?,
+        imap: Server {
+            host: row.get(4)?,
+            port: row.get(5)?,
+            security: get_enum(row, 6)?,
+        },
+        smtp: Server {
+            host: row.get(7)?,
+            port: row.get(8)?,
+            security: get_enum(row, 9)?,
+        },
+        state: get_enum::<AccountState>(row, 10)?,
+        last_error: row.get(11)?,
+        synced_at: row.get::<_, Option<i64>>(12)?.map(Timestamp),
+    })
+}
+
+pub(crate) fn account(conn: &Connection, id: i64) -> rusqlite::Result<Option<Account>> {
+    conn.query_row(
+        &format!("SELECT {ACCOUNT_COLUMNS} FROM accounts WHERE id = ?1"),
+        [id],
+        account_from_row,
+    )
+    .optional()
+}
+
+pub(crate) fn accounts(conn: &Connection) -> rusqlite::Result<Vec<Account>> {
+    conn.prepare(&format!(
+        "SELECT {ACCOUNT_COLUMNS} FROM accounts ORDER BY id"
+    ))?
+    .query_map([], account_from_row)?
+    .collect()
+}
