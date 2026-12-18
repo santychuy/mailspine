@@ -245,6 +245,68 @@ pub struct Message {
     pub attachments: Vec<Attachment>,
 }
 
+/// A message to send.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct NewMessage {
+    pub account_id: i64,
+    pub to: Vec<String>,
+    pub cc: Vec<String>,
+    pub bcc: Vec<String>,
+    pub subject: String,
+    pub text: String,
+    pub html: Option<String>,
+    /// Engine id of the message this replies to. Sets `In-Reply-To` and `References`.
+    pub reply_to_message: Option<i64>,
+    /// Submitting the same key twice returns the first job instead of sending again.
+    pub idempotency_key: Option<String>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum SendStatus {
+    /// Stored, not yet attempted.
+    Queued,
+    /// An attempt is in progress.
+    Sending,
+    /// The server accepted the message for every recipient. Acceptance is not delivery.
+    Sent,
+    /// The server did not take the message. `error` says why. Safe to retry.
+    Failed,
+    /// The connection broke after the message was transmitted and before the server answered.
+    /// It may or may not have been sent. The engine never retries this on its own.
+    Unknown,
+}
+
+/// Whether a copy of a sent message was saved to the account's Sent folder.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum SentCopy {
+    Pending,
+    Saved,
+    /// Saving failed. The send itself is unaffected.
+    Failed,
+    /// The account has no Sent folder.
+    Skipped,
+}
+
+/// One send, from request to outcome.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct SendJob {
+    pub id: i64,
+    pub account_id: i64,
+    pub status: SendStatus,
+    pub error: Option<String>,
+    pub attempts: u32,
+    /// The `Message-ID` the engine gave the message, without angle brackets.
+    pub message_id: String,
+    /// Every envelope recipient: to, cc and bcc.
+    pub recipients: Vec<String>,
+    pub subject: String,
+    pub sent_copy: SentCopy,
+    pub created_at: Timestamp,
+    pub updated_at: Timestamp,
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum EventKind {

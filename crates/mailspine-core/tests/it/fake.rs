@@ -13,7 +13,7 @@
 use std::net::SocketAddr;
 
 use tokio::{
-    io::{AsyncBufReadExt, AsyncWriteExt, BufReader},
+    io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader},
     net::{TcpListener, TcpStream},
     task::JoinHandle,
     time::{Duration, timeout},
@@ -23,6 +23,8 @@ use tokio::{
 enum Step {
     Send(String),
     Expect(String, Vec<String>),
+    Literal,
+    Data,
     Close,
 }
 
@@ -50,6 +52,19 @@ impl Script {
         self
     }
 
+    /// Reads the IMAP literal whose size the client announced as `{N}` on its previous line,
+    /// and captures it.
+    pub fn literal(mut self) -> Self {
+        self.0.push(Step::Literal);
+        self
+    }
+
+    /// Reads lines up to the SMTP end-of-data line "." and captures them.
+    pub fn data(mut self) -> Self {
+        self.0.push(Step::Data);
+        self
+    }
+
     /// Drops the connection.
     pub fn close(mut self) -> Self {
         self.0.push(Step::Close);
@@ -62,6 +77,8 @@ impl Script {
 pub struct Captured {
     /// Command lines, without CRLF. Literal and data content is not included.
     pub lines: Vec<String>,
+    /// Literal and data blocks. A data block has no end-of-data line.
+    pub blocks: Vec<Vec<u8>>,
 }
 
 type Outcome = (Result<Captured, String>, TcpListener);
@@ -141,6 +158,31 @@ async fn play(stream: TcpStream, steps: &[Step], captured: &mut Captured) -> Res
                 for reply in replies {
                     send(&mut io, reply, &tag).await?;
                 }
+            }
+            Step::Literal => {
+                let len = captured
+                    .lines
+                    .last()
+                    .and_then(|line| line.strip_suffix('}')?.rsplit_once('{')?.1.parse().ok())
+                    .ok_or_else(|| fail("no {N} literal size on its previous line"))?;
+                let mut block = vec![0; len];
+                io.read_exact(&mut block)
+                    .await
+                    .map_err(|e| fail(&format!("an incomplete literal ({e})")))?;
+                captured.blocks.push(block);
+            }
+            Step::Data => {
+                let mut block = Vec::new();
+                loop {
+                    let line = read_line(&mut io)
+                        .await?
+                        .ok_or_else(|| fail("<connection closed before the end-of-data line>"))?;
+                    if line == "." {
+                        break;
+                    }
+                    block.push(line);
+                }
+                captured.blocks.push(block.join("\r\n").into_bytes());
             }
             Step::Close => return Ok(()),
         }
