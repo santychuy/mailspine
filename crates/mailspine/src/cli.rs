@@ -7,7 +7,8 @@ use std::process::ExitCode;
 use clap::{Args, Parser, Subcommand, ValueEnum};
 use mailspine_core::Engine;
 use mailspine_core::model::{
-    Error, MessageQuery, NewAccount, NewMessage, ReadOptions, Result, Security, SendStatus, Server,
+    Error, MessageQuery, NewAccount, NewMessage, Permission, ReadOptions, Result, Security,
+    SendStatus, Server,
 };
 
 use crate::output;
@@ -336,6 +337,7 @@ fn new_account(args: AddArgs) -> Result<NewAccount> {
             port: args.smtp_port,
             security: args.smtp_security.into(),
         },
+        permission: Permission::Approval,
     })
 }
 

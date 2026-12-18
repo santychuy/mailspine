@@ -1,7 +1,7 @@
 use std::mem::discriminant;
 
 use mailspine_core::Engine;
-use mailspine_core::model::{AccountState, Error, NewAccount, Security, Server};
+use mailspine_core::model::{AccountState, Error, NewAccount, Permission, Security, Server};
 
 use crate::fake::{Fake, Script};
 use crate::temp::TempDir;
@@ -16,6 +16,7 @@ fn new_account(imap: Server, smtp: Server) -> NewAccount {
         password: PASSWORD.into(),
         imap,
         smtp,
+        permission: Permission::Approval,
     }
 }
 

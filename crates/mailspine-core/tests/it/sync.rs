@@ -1,7 +1,7 @@
 use mailspine_core::Engine;
 use mailspine_core::model::{
-    AccountState, Error, EventKind, FolderRole, MessageQuery, NewAccount, Security, Server,
-    SyncReport,
+    AccountState, Error, EventKind, FolderRole, MessageQuery, NewAccount, Permission, Security,
+    Server, SyncReport,
 };
 
 use crate::fake::{Fake, Script};
@@ -41,6 +41,7 @@ pub async fn setup(passes: Vec<Script>) -> Setup {
             password: "pw".into(),
             imap: server.clone(),
             smtp: server,
+            permission: Permission::Full,
         })
         .await
         .expect("add account");

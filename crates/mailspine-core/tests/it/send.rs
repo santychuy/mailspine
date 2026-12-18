@@ -1,6 +1,7 @@
 use mailspine_core::Engine;
 use mailspine_core::model::{
-    Error, EventKind, NewAccount, NewMessage, Security, SendJob, SendStatus, SentCopy, Server,
+    Error, EventKind, NewAccount, NewMessage, Permission, Security, SendJob, SendStatus, SentCopy,
+    Server,
 };
 
 use crate::fake::{Captured, Fake, Script};
@@ -23,7 +24,7 @@ fn add_account_scripts() -> Vec<Script> {
     ]
 }
 
-fn accepts(recipients: usize) -> Script {
+pub fn accepts(recipients: usize) -> Script {
     let mut script = login().expect("MAIL FROM:<ana@example.com>", &["250 ok"]);
     for _ in 0..recipients {
         script = script.expect("RCPT TO:", &["250 ok"]);
@@ -36,7 +37,10 @@ fn accepts(recipients: usize) -> Script {
 }
 
 /// An engine with one account whose servers are a fake that then plays `deliveries`.
-async fn engine_with_account(deliveries: Vec<Script>) -> (Engine, i64, Fake, TempDir) {
+pub async fn engine_with_account(
+    permission: Permission,
+    deliveries: Vec<Script>,
+) -> (Engine, i64, Fake, TempDir) {
     let mut scripts = add_account_scripts();
     scripts.extend(deliveries);
     let fake = Fake::start(scripts).await;
@@ -55,13 +59,14 @@ async fn engine_with_account(deliveries: Vec<Script>) -> (Engine, i64, Fake, Tem
             password: "s3cret-pass".into(),
             imap: server.clone(),
             smtp: server,
+            permission,
         })
         .await
         .expect("add account");
     (engine, account.id, fake, dir)
 }
 
-fn to_bob(account_id: i64) -> NewMessage {
+pub fn to_bob(account_id: i64) -> NewMessage {
     NewMessage {
         account_id,
         to: vec!["bob@example.com".into()],
@@ -83,7 +88,8 @@ fn sent_commands(captured: &Captured) -> Vec<&str> {
 
 #[tokio::test]
 async fn an_accepted_message_is_sent_once_with_its_headers_and_a_bcc_only_in_the_envelope() {
-    let (engine, account_id, fake, _dir) = engine_with_account(vec![accepts(3)]).await;
+    let (engine, account_id, fake, _dir) =
+        engine_with_account(Permission::Full, vec![accepts(3)]).await;
     let message = NewMessage {
         cc: vec!["carol@example.com".into()],
         bcc: vec!["dave@example.com".into()],
@@ -150,7 +156,8 @@ async fn a_rejected_recipient_fails_the_send_before_data_and_a_retry_can_succeed
         .expect("RCPT TO:<bob@example.com>", &["250 ok"])
         .expect("RCPT TO:<nobody@example.com>", &["550 5.1.1 no such user"])
         .expect("QUIT", &["221 bye"]);
-    let (engine, account_id, fake, _dir) = engine_with_account(vec![rejects, accepts(2)]).await;
+    let (engine, account_id, fake, _dir) =
+        engine_with_account(Permission::Full, vec![rejects, accepts(2)]).await;
     let message = NewMessage {
         cc: vec!["nobody@example.com".into()],
         ..to_bob(account_id)
@@ -188,7 +195,8 @@ async fn a_connection_lost_after_the_message_is_unknown_and_is_resent_only_on_re
         .expect("DATA", &["354 go ahead"])
         .data()
         .close();
-    let (engine, account_id, fake, _dir) = engine_with_account(vec![drops, accepts(1)]).await;
+    let (engine, account_id, fake, _dir) =
+        engine_with_account(Permission::Full, vec![drops, accepts(1)]).await;
 
     let unknown = submit_and_deliver(&engine, to_bob(account_id)).await;
     let refused = engine.retry_send(unknown.id, false).await;

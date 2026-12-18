@@ -29,6 +29,7 @@ pub fn error(json: bool, error: &Error) {
             Error::Network(_) => "network",
             Error::Protocol(_) => "protocol",
             Error::Storage(_) => "storage",
+            Error::Denied(_) => "denied",
         };
         let detail = error.to_string();
         let message = detail
