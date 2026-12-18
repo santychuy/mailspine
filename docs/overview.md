@@ -1,6 +1,6 @@
 # Technical overview
 
-Mailspine is in early development. This page describes the design we're building toward, not features you can use today.
+Mailspine is in early development. Nothing has been released, and the interface can still change.
 
 ## Shape
 
@@ -14,6 +14,23 @@ Agents, the CLI and future clients all use the same public interface. Our own cl
 ## First version
 
 The first version connects existing mailboxes over IMAP and SMTP. It is not a mail server and does not host addresses or domains.
+
+An account is a host, port and security mode for IMAP and for SMTP, plus a username and password. Nothing in the engine is specific to one provider.
+
+## What works today
+
+Built from source, the `mailspine` command can:
+
+- connect an account, after logging in to both of its servers
+- sync folders and messages, and show per folder when it last synced and why it failed
+- list and read messages, with bounded output
+- send mail as a job you can inspect and retry, and save a copy to the Sent folder
+- record events for new mail, changes and sends
+- run as a service (`mailspine serve`) that picks up new mail when the server announces it
+
+Every command takes `--json`. The engine keeps its data in one SQLite file in a directory on your machine, and the command line works on that directory directly.
+
+Not built yet: permissions, webhooks, MCP, attachment download, and finding an account's servers from its email address.
 
 ## What the engine promises
 
@@ -44,4 +61,4 @@ Nothing has been released yet. The first release will be an alpha.
 
 ## Still open
 
-The IMAP and SMTP libraries, the storage design, the public API and the client technology are not decided yet. Decisions are recorded in [AGENTS.md](../AGENTS.md) as they are made.
+The network API that clients on other machines will use and the client technology are not decided yet. Decisions are recorded in [AGENTS.md](../AGENTS.md) as they are made.
