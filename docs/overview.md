@@ -25,18 +25,19 @@ Built from source, the `mailspine` command can:
 - sync folders and messages, and show per folder when it last synced and why it failed
 - list and read messages, with bounded output
 - send mail as a job you can inspect and retry, and save a copy to the Sent folder
+- limit each account to read-only, to sends you approve one by one, or to full access
 - record events for new mail, changes and sends
 - run as a service (`mailspine serve`) that picks up new mail when the server announces it
 
 Every command takes `--json`. The engine keeps its data in one SQLite file in a directory on your machine, and the command line works on that directory directly.
 
-Not built yet: permissions, webhooks, MCP, attachment download, and finding an account's servers from its email address.
+Not built yet: webhooks, MCP, attachment download, and finding an account's servers from its email address.
 
 ## What the engine promises
 
 - **Sync health is visible.** An inbox never looks empty because sync failed silently.
 - **Every send can be inspected.** It has a status, an error if it fails, and a retry. If the outcome is uncertain, the engine says so and does not send again on its own.
-- **Permissions cover everything.** Read-only also applies to scheduled and background work.
+- **Permissions cover everything.** Read-only also applies to scheduled and background work. A new account starts at `approval`: nothing is sent until you approve it.
 - **Responses are bounded.** One call can't flood an agent's context.
 - **Message content is faithful.** HTML and multipart mail is parsed properly.
 - **File access is confined.** Attachments stay inside a directory you choose.
