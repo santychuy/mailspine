@@ -17,8 +17,8 @@ use std::time::Duration;
 use rusqlite::params;
 
 use model::{
-    Account, Error, Event, EventKind, Folder, MessageQuery, MessageSummary, NewAccount, Page,
-    Result, Server, SyncReport, Timestamp,
+    Account, Error, Event, EventKind, Folder, Message, MessageQuery, MessageSummary, NewAccount,
+    Page, ReadOptions, Result, Server, SyncReport, Timestamp,
 };
 use store::Store;
 
@@ -225,6 +225,14 @@ impl Engine {
     /// `NotFound` for an unknown account or folder; `Invalid` for a bad cursor.
     pub async fn messages(&self, query: MessageQuery) -> Result<Page<MessageSummary>> {
         read::messages(&self.store, query).await
+    }
+
+    /// One message with its parsed content, bounded by `options`.
+    ///
+    /// # Errors
+    /// `NotFound` for an unknown message.
+    pub async fn message(&self, id: i64, options: ReadOptions) -> Result<Message> {
+        read::message(&self.store, id, options).await
     }
 }
 

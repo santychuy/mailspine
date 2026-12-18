@@ -199,6 +199,52 @@ pub struct Page<T> {
     pub next_cursor: Option<String>,
 }
 
+/// Limits on how much of a message body is returned.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ReadOptions {
+    /// Longest text or HTML body returned, in characters. At most `ReadOptions::MAX_CHARS`;
+    /// a larger value is treated as that maximum.
+    pub max_chars: usize,
+    /// Also return the HTML body.
+    pub html: bool,
+}
+
+impl ReadOptions {
+    /// The largest `max_chars` honored: 1,000,000 characters.
+    pub const MAX_CHARS: usize = 1_000_000;
+}
+
+impl Default for ReadOptions {
+    fn default() -> Self {
+        Self {
+            max_chars: 20_000,
+            html: false,
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct Attachment {
+    pub name: Option<String>,
+    pub content_type: String,
+    pub size: usize,
+}
+
+/// A message with its parsed content.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct Message {
+    #[serde(flatten)]
+    pub summary: MessageSummary,
+    pub in_reply_to: Option<String>,
+    pub references: Vec<String>,
+    /// The plain text body. Derived from the HTML when the message has no text part.
+    pub text: Option<String>,
+    pub html: Option<String>,
+    /// True when `text` or `html` was cut at `ReadOptions::max_chars`.
+    pub truncated: bool,
+    pub attachments: Vec<Attachment>,
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum EventKind {
