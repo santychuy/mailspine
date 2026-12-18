@@ -1,5 +1,6 @@
 use std::fmt::Debug;
 use std::sync::{Arc, OnceLock};
+use std::time::Duration;
 
 use async_imap::imap_proto::{RequestId, Response, Status};
 use async_imap::{Client, Session};
@@ -104,6 +105,37 @@ impl Imap {
         .await?
         .map_err(|e| network(&e))?;
         let outcome = complete(&mut session, &tag, verb(command), responses).await?;
+        self.session = Some(session);
+        outcome
+    }
+
+    /// Enters IDLE, waits up to `wait` for the server to send anything, then leaves IDLE.
+    /// Returns what the server sent meanwhile; empty when `wait` passed in silence.
+    /// Servers drop idle clients after 30 minutes, so keep `wait` well under that.
+    pub(crate) async fn idle(&mut self, wait: Duration) -> Result<Vec<Response<'static>>> {
+        let mut session = self.take()?;
+        let tag = within(session.run_command("IDLE"))
+            .await?
+            .map_err(imap_error)?;
+        let mut responses = Vec::new();
+        loop {
+            let response = next(&mut session).await?;
+            match &response {
+                Response::Continue { .. } => break,
+                Response::Done { tag: done, .. } if *done == tag => {
+                    return Err(refused("IDLE", &response));
+                }
+                _ => responses.push(response),
+            }
+        }
+        if let Ok(read) = tokio::time::timeout(wait, session.read_response()).await {
+            let response = read.map_err(|e| network(&e))?.ok_or_else(closed)?;
+            responses.push(owned(response.borrow_owner())?);
+        }
+        within(session.run_command_untagged("DONE"))
+            .await?
+            .map_err(imap_error)?;
+        let outcome = complete(&mut session, &tag, "IDLE", responses).await?;
         self.session = Some(session);
         outcome
     }
