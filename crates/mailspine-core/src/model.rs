@@ -109,6 +109,96 @@ pub struct Account {
     pub synced_at: Option<Timestamp>,
 }
 
+/// The purpose of a folder, when the server declares it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum FolderRole {
+    Inbox,
+    Sent,
+    Drafts,
+    Trash,
+    Junk,
+    Archive,
+    All,
+    Flagged,
+}
+
+/// A folder of an account, with how fresh the local copy is.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct Folder {
+    pub id: i64,
+    pub account_id: i64,
+    pub name: String,
+    pub role: Option<FolderRole>,
+    /// Messages known locally.
+    pub total: u32,
+    /// Messages known locally without the `\\Seen` flag.
+    pub unread: u32,
+    /// When this folder last synced without error. `None` means it never has: `total` is not trustworthy yet.
+    pub synced_at: Option<Timestamp>,
+    /// Why the last sync of this folder failed, if it did.
+    pub last_error: Option<String>,
+}
+
+/// What one sync pass did.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct SyncReport {
+    pub account_id: i64,
+    pub folders_synced: u32,
+    pub folders_failed: u32,
+    pub messages_added: u32,
+    pub messages_removed: u32,
+    pub flags_changed: u32,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Address {
+    pub name: Option<String>,
+    pub email: String,
+}
+
+/// A message without its body: what a list shows.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct MessageSummary {
+    pub id: i64,
+    pub account_id: i64,
+    pub folder: String,
+    pub uid: u32,
+    /// The `Message-ID` header, without angle brackets.
+    pub message_id: Option<String>,
+    pub subject: Option<String>,
+    pub from: Vec<Address>,
+    pub to: Vec<Address>,
+    pub cc: Vec<Address>,
+    /// The `Date` header, as the sender wrote it.
+    pub date: Option<Timestamp>,
+    /// When the server received the message.
+    pub received_at: Timestamp,
+    pub size: u32,
+    pub seen: bool,
+    pub flags: Vec<String>,
+}
+
+/// Which messages to list. Results are newest first.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct MessageQuery {
+    pub account_id: i64,
+    /// Folder name. `None` means the inbox.
+    pub folder: Option<String>,
+    /// At most 100.
+    pub limit: u32,
+    /// `next_cursor` of the previous page.
+    pub cursor: Option<String>,
+}
+
+/// One bounded page of results.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct Page<T> {
+    pub items: Vec<T>,
+    /// Pass back as `cursor` for the next page. `None` on the last page.
+    pub next_cursor: Option<String>,
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum EventKind {

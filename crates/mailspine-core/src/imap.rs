@@ -69,6 +69,10 @@ impl Imap {
         outcome
     }
 
+    pub(crate) fn is_usable(&self) -> bool {
+        self.session.is_some()
+    }
+
     pub(crate) async fn logout(mut self) {
         if let Err(e) = self.command("LOGOUT").await {
             tracing::debug!(error = %e, "imap logout failed");
@@ -105,6 +109,113 @@ async fn complete(
         }
         responses.push(response);
     }
+}
+
+/// A mailbox name as a command argument: modified UTF-7 (RFC 3501 5.1.3) in a quoted string.
+pub(crate) fn quote_mailbox(name: &str) -> String {
+    let mut quoted = String::from("\"");
+    let mut pending: Vec<u16> = Vec::new();
+    for c in name.chars() {
+        if (' '..='~').contains(&c) {
+            flush_utf16(&mut quoted, &mut pending);
+            match c {
+                '&' => quoted.push_str("&-"),
+                '"' | '\\' => {
+                    quoted.push('\\');
+                    quoted.push(c);
+                }
+                c => quoted.push(c),
+            }
+        } else {
+            pending.extend(c.encode_utf16(&mut [0; 2]).iter());
+        }
+    }
+    flush_utf16(&mut quoted, &mut pending);
+    quoted.push('"');
+    quoted
+}
+
+fn flush_utf16(quoted: &mut String, pending: &mut Vec<u16>) {
+    if !pending.is_empty() {
+        quoted.push('&');
+        quoted.push_str(&base64_encode(pending));
+        quoted.push('-');
+        pending.clear();
+    }
+}
+
+/// The name of a mailbox from a LIST response, as imap-proto gives it: quoted-string escapes
+/// still in place and modified UTF-7 not decoded. Returns it unchanged when it does not decode.
+pub(crate) fn mailbox_name(parsed: &str) -> String {
+    let mut unescaped = String::with_capacity(parsed.len());
+    let mut chars = parsed.chars();
+    while let Some(c) = chars.next() {
+        unescaped.push(if c == '\\' {
+            chars.next().unwrap_or(c)
+        } else {
+            c
+        });
+    }
+    decode_utf7(&unescaped).unwrap_or(unescaped)
+}
+
+fn decode_utf7(wire: &str) -> Option<String> {
+    let mut name = String::with_capacity(wire.len());
+    let mut rest = wire;
+    while let Some(start) = rest.find('&') {
+        name.push_str(&rest[..start]);
+        let (encoded, after) = rest[start + 1..].split_once('-')?;
+        if encoded.is_empty() {
+            name.push('&');
+        } else {
+            let bytes = base64_decode(encoded)?;
+            if bytes.len() % 2 != 0 {
+                return None;
+            }
+            let units: Vec<u16> = bytes
+                .as_chunks::<2>()
+                .0
+                .iter()
+                .map(|pair| u16::from_be_bytes(*pair))
+                .collect();
+            name.push_str(&String::from_utf16(&units).ok()?);
+        }
+        rest = after;
+    }
+    name.push_str(rest);
+    Some(name)
+}
+
+const BASE64: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+,";
+
+fn base64_encode(units: &[u16]) -> String {
+    let bytes: Vec<u8> = units.iter().flat_map(|u| u.to_be_bytes()).collect();
+    let mut out = String::new();
+    for chunk in bytes.chunks(3) {
+        let n = chunk
+            .iter()
+            .enumerate()
+            .fold(0u32, |n, (i, b)| n | u32::from(*b) << (16 - 8 * i));
+        for i in 0..=chunk.len() {
+            out.push(char::from(BASE64[(n >> (18 - 6 * i) & 63) as usize]));
+        }
+    }
+    out
+}
+
+fn base64_decode(text: &str) -> Option<Vec<u8>> {
+    let mut bytes = Vec::new();
+    let (mut acc, mut bits) = (0u32, 0u32);
+    for c in text.bytes() {
+        let value = BASE64.iter().position(|b| *b == c)?;
+        acc = acc << 6 | u32::try_from(value).ok()?;
+        bits += 6;
+        if bits >= 8 {
+            bits -= 8;
+            bytes.push(u8::try_from(acc >> bits & 0xff).ok()?);
+        }
+    }
+    Some(bytes)
 }
 
 async fn next(session: &mut Session<Stream>) -> Result<Response<'static>> {
@@ -213,4 +324,36 @@ fn network(error: &std::io::Error) -> Error {
 
 fn closed() -> Error {
     Error::Network("the server closed the connection".into())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn mailbox_names_round_trip_through_list_and_commands() {
+        let cases = [
+            ("INBOX", "INBOX", "\"INBOX\""),
+            ("\"Sent Items\"", "Sent Items", "\"Sent Items\""),
+            (
+                "\"Say \\\"hi\\\" \\\\ bye\"",
+                "Say \"hi\" \\ bye",
+                "\"Say \\\"hi\\\" \\\\ bye\"",
+            ),
+            ("Caf&AOk-", "Café", "\"Caf&AOk-\""),
+            ("&ZeVnLIqe-", "日本語", "\"&ZeVnLIqe-\""),
+            ("Tom&-Jerry", "Tom&Jerry", "\"Tom&-Jerry\""),
+            ("&2D3eAA-", "😀", "\"&2D3eAA-\""),
+        ];
+        for (wire, name, quoted) in cases {
+            let line = format!("* LIST () \"/\" {wire}\r\n");
+            let (_, response) = Response::parse(line.as_bytes()).expect("parses");
+            let Response::MailboxData(async_imap::imap_proto::MailboxDatum::List(list)) = response
+            else {
+                panic!("{wire}: not a LIST response");
+            };
+            assert_eq!(mailbox_name(&list.name), name, "{wire}");
+            assert_eq!(quote_mailbox(name), quoted, "{wire}");
+        }
+    }
 }

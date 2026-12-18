@@ -6,15 +6,20 @@
 
 mod imap;
 pub mod model;
+mod read;
 mod smtp;
 mod store;
+mod sync;
 
 use std::path::Path;
 use std::time::Duration;
 
 use rusqlite::params;
 
-use model::{Account, Error, Event, EventKind, NewAccount, Result, Server, Timestamp};
+use model::{
+    Account, Error, Event, EventKind, Folder, MessageQuery, MessageSummary, NewAccount, Page,
+    Result, Server, SyncReport, Timestamp,
+};
 use store::Store;
 
 /// The longest wait for any single network step: connecting, a handshake, or one server reply.
@@ -196,6 +201,30 @@ impl Engine {
                 .collect()
             })
             .await
+    }
+
+    /// Brings the local copy of every folder of an account up to date with the server.
+    ///
+    /// # Errors
+    /// `NotFound` for an unknown account; `Auth`, `Network` or `Protocol` when the server fails.
+    pub async fn sync(&self, account_id: i64) -> Result<SyncReport> {
+        sync::sync(&self.store, account_id).await
+    }
+
+    /// The folders of an account, with how fresh each one is.
+    ///
+    /// # Errors
+    /// `NotFound` for an unknown account.
+    pub async fn folders(&self, account_id: i64) -> Result<Vec<Folder>> {
+        sync::folders(&self.store, account_id).await
+    }
+
+    /// One page of messages, newest first.
+    ///
+    /// # Errors
+    /// `NotFound` for an unknown account or folder; `Invalid` for a bad cursor.
+    pub async fn messages(&self, query: MessageQuery) -> Result<Page<MessageSummary>> {
+        read::messages(&self.store, query).await
     }
 }
 

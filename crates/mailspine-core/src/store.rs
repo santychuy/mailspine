@@ -121,6 +121,44 @@ pub(crate) fn insert_event(
     Ok(tx.last_insert_rowid())
 }
 
+/// Sets an account's state and records an `account_state` event when the state changed.
+pub(crate) fn set_account_state(
+    tx: &Transaction<'_>,
+    account_id: i64,
+    state: AccountState,
+    error: Option<&str>,
+) -> rusqlite::Result<()> {
+    let state = to_text(state);
+    let changed = tx.execute(
+        "UPDATE accounts SET state = ?2, last_error = ?3 WHERE id = ?1 AND state <> ?2",
+        params![account_id, state, error],
+    )?;
+    if changed == 0 {
+        tx.execute(
+            "UPDATE accounts SET last_error = ?2 WHERE id = ?1",
+            params![account_id, error],
+        )?;
+        return Ok(());
+    }
+    insert_event(
+        tx,
+        account_id,
+        EventKind::AccountState,
+        &serde_json::json!({ "state": state, "error": error }),
+    )?;
+    Ok(())
+}
+
+pub(crate) fn password(conn: &Connection, account_id: i64) -> rusqlite::Result<Option<String>> {
+    // shortcut: the password is stored in the database file, move it to the OS keychain before beta
+    conn.query_row(
+        "SELECT password FROM account_secrets WHERE account_id = ?1",
+        [account_id],
+        |row| row.get(0),
+    )
+    .optional()
+}
+
 /// The text form of a model enum, as stored in the database: its serde name.
 pub(crate) fn to_text<T: Serialize>(value: T) -> String {
     match serde_json::to_value(value) {

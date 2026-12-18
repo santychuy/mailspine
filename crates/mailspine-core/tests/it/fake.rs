@@ -23,6 +23,7 @@ use tokio::{
 enum Step {
     Send(String),
     Expect(String, Vec<String>),
+    Close,
 }
 
 /// The conversation for one connection, written without CRLF.
@@ -46,6 +47,12 @@ impl Script {
     pub fn expect(mut self, prefix: &str, replies: &[&str]) -> Self {
         let replies = replies.iter().map(|r| (*r).to_owned()).collect();
         self.0.push(Step::Expect(prefix.to_owned(), replies));
+        self
+    }
+
+    /// Drops the connection.
+    pub fn close(mut self) -> Self {
+        self.0.push(Step::Close);
         self
     }
 }
@@ -135,6 +142,7 @@ async fn play(stream: TcpStream, steps: &[Step], captured: &mut Captured) -> Res
                     send(&mut io, reply, &tag).await?;
                 }
             }
+            Step::Close => return Ok(()),
         }
     }
     Ok(())
