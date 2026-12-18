@@ -115,20 +115,25 @@ pub fn accounts(list: &[Account]) -> String {
                 a.id.to_string(),
                 a.email.clone(),
                 state(a.state).into(),
+                name(a.permission),
                 when(a.synced_at),
                 a.last_error.clone().unwrap_or_default(),
             ]
         })
         .collect();
-    table(&["ID", "EMAIL", "STATE", "SYNCED", "ERROR"], &rows)
+    table(
+        &["ID", "EMAIL", "STATE", "PERMISSION", "SYNCED", "ERROR"],
+        &rows,
+    )
 }
 
 pub fn account(a: &Account) -> String {
     let mut out = format!(
-        "id: {}\nemail: {}\nstate: {}\nsynced: {}",
+        "id: {}\nemail: {}\nstate: {}\npermission: {}\nsynced: {}",
         a.id,
         a.email,
         state(a.state),
+        name(a.permission),
         when(a.synced_at)
     );
     if let Some(error) = &a.last_error {
@@ -236,6 +241,9 @@ pub fn job(j: &SendJob) -> String {
         name(j.sent_copy),
         j.updated_at
     );
+    if let Some(approved) = j.approved_at {
+        let _ = write!(out, "\napproved: {approved}");
+    }
     if let Some(error) = &j.error {
         let _ = write!(out, "\nerror: {error}");
     }
