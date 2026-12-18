@@ -229,9 +229,12 @@ Do not write text nobody asked for. Models tend to fill source files with commen
 - **One SQLite file in the data directory holds everything,** raw messages included. The account password is in it too for now, readable only by its owner; it moves to the operating system keychain before beta.
 - **The command line works directly on the data directory.** The service and every other command share the database, so nothing needs a network API yet. An HTTP API comes before the first client that cannot share a directory.
 - **A send is all or nothing.** If the server rejects any recipient, nothing is sent. A send whose outcome is unknown is retried only when the caller asks for exactly that.
+- **Each account has one permission level: `read_only`, `approval` or `full`.** Reading and syncing are always allowed. The level gates sending: refused, held until the owner approves, or sent. A new account starts at `approval`.
+- **Permissions are decided in `permissions.rs` and enforced where the effect happens.** The check runs in the same transaction as the action, when a send is submitted and again when delivery starts, so a queued send obeys a level that was tightened later: it fails and is not released when the level is loosened again. Code that transmits takes a `Permit` that only `permissions.rs` can create. A new operation that changes a mailbox adds an `Action` there.
+- **The owner is whoever has the command line.** Changing a level, approving or rejecting a send, and adding or removing an account are owner operations. An interface meant for agents, such as MCP, must not expose them. Per-caller tokens come with the HTTP API.
 
 ## Status
 
-Pre-alpha. The engine connects a generic IMAP/SMTP account, syncs folders and messages, reads messages, sends through inspectable jobs, records events, and runs as a service that reacts to new mail. It has been run end to end against a local Dovecot and Mailpit, and against a Namecheap Private Email mailbox.
+Pre-alpha. The engine connects a generic IMAP/SMTP account, syncs folders and messages, reads messages, sends through inspectable jobs, gates sends by account permission, records events, and runs as a service that reacts to new mail. It has been run end to end against a local Dovecot and Mailpit, and against a Namecheap Private Email mailbox.
 
-Still missing for alpha: permissions, webhooks, MCP, attachment download, and finding an account's servers from its email address.
+Still missing for alpha: webhooks, MCP, attachment download, and finding an account's servers from its email address.
