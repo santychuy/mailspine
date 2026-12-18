@@ -2,10 +2,11 @@ use std::path::Path;
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
 
-use rusqlite::{Connection, OptionalExtension, Row, Transaction, TransactionBehavior};
+use rusqlite::{Connection, OptionalExtension, Row, Transaction, TransactionBehavior, params};
+use serde::Serialize;
 use serde::de::DeserializeOwned;
 
-use crate::model::{Account, AccountState, Error, Result, Server, Timestamp};
+use crate::model::{Account, AccountState, Error, EventKind, Result, Server, Timestamp};
 
 const MIGRATIONS: &[&str] = &[include_str!("schema.sql")];
 
@@ -99,6 +100,33 @@ fn migrate(path: &Path) -> rusqlite::Result<Result<Connection>> {
 /// that reads and then writes fails at once, without waiting, when another connection wrote meanwhile.
 pub(crate) fn write(conn: &mut Connection) -> rusqlite::Result<Transaction<'_>> {
     conn.transaction_with_behavior(TransactionBehavior::Immediate)
+}
+
+/// Records an event in the same transaction as the change it describes.
+pub(crate) fn insert_event(
+    tx: &Transaction<'_>,
+    account_id: i64,
+    kind: EventKind,
+    data: &serde_json::Value,
+) -> rusqlite::Result<i64> {
+    tx.execute(
+        "INSERT INTO events (at, account_id, kind, data) VALUES (?1, ?2, ?3, ?4)",
+        params![
+            Timestamp::now().0,
+            account_id,
+            to_text(kind),
+            data.to_string()
+        ],
+    )?;
+    Ok(tx.last_insert_rowid())
+}
+
+/// The text form of a model enum, as stored in the database: its serde name.
+pub(crate) fn to_text<T: Serialize>(value: T) -> String {
+    match serde_json::to_value(value) {
+        Ok(serde_json::Value::String(text)) => text,
+        other => panic!("only unit enum variants are stored as text, got {other:?}"),
+    }
 }
 
 pub(crate) fn get_enum<T: DeserializeOwned>(row: &Row<'_>, idx: usize) -> rusqlite::Result<T> {
