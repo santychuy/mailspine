@@ -8,7 +8,11 @@ use serde::de::DeserializeOwned;
 
 use crate::model::{Account, AccountState, Error, EventKind, Result, Server, Timestamp};
 
-const MIGRATIONS: &[&str] = &[include_str!("schema.sql")];
+const MIGRATIONS: &[&str] = &[
+    include_str!("schema.sql"),
+    "ALTER TABLE accounts ADD COLUMN permission TEXT NOT NULL DEFAULT 'approval';
+     ALTER TABLE sends ADD COLUMN approved_at INTEGER;",
+];
 
 #[derive(Clone)]
 pub(crate) struct Store {
@@ -175,7 +179,7 @@ pub(crate) fn get_enum<T: DeserializeOwned>(row: &Row<'_>, idx: usize) -> rusqli
 }
 
 const ACCOUNT_COLUMNS: &str = "id, email, name, username, imap_host, imap_port, imap_security, \
-     smtp_host, smtp_port, smtp_security, state, last_error, synced_at";
+     smtp_host, smtp_port, smtp_security, state, last_error, synced_at, permission";
 
 fn account_from_row(row: &Row<'_>) -> rusqlite::Result<Account> {
     Ok(Account {
@@ -196,6 +200,7 @@ fn account_from_row(row: &Row<'_>) -> rusqlite::Result<Account> {
         state: get_enum::<AccountState>(row, 10)?,
         last_error: row.get(11)?,
         synced_at: row.get::<_, Option<i64>>(12)?.map(Timestamp),
+        permission: get_enum(row, 13)?,
     })
 }
 

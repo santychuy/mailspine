@@ -6,6 +6,7 @@
 
 mod imap;
 pub mod model;
+mod permissions;
 mod read;
 mod send;
 mod service;
@@ -20,7 +21,7 @@ use rusqlite::params;
 
 use model::{
     Account, Error, Event, EventKind, Folder, Message, MessageQuery, MessageSummary, NewAccount,
-    NewMessage, Page, ReadOptions, Result, SendJob, Server, SyncReport, Timestamp,
+    NewMessage, Page, Permission, ReadOptions, Result, SendJob, Server, SyncReport, Timestamp,
 };
 use store::Store;
 
@@ -100,8 +101,8 @@ impl Engine {
                 let tx = store::write(conn)?;
                 let inserted = tx.execute(
                     "INSERT INTO accounts (email, name, username, imap_host, imap_port, imap_security, \
-                     smtp_host, smtp_port, smtp_security, state, created_at) \
-                     VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11) ON CONFLICT (email) DO NOTHING",
+                     smtp_host, smtp_port, smtp_security, state, created_at, permission) \
+                     VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12) ON CONFLICT (email) DO NOTHING",
                     params![
                         new.email,
                         new.name,
@@ -114,6 +115,7 @@ impl Engine {
                         store::to_text(new.smtp.security),
                         store::to_text(model::AccountState::Ok),
                         Timestamp::now().0,
+                        store::to_text(new.permission),
                     ],
                 )?;
                 if inserted == 0 {
@@ -135,7 +137,7 @@ impl Engine {
             })
             .await?
             .ok_or_else(|| duplicate(&email))?;
-        tracing::info!(account_id = id, "account added");
+        tracing::info!(account_id = id, permission = %store::to_text(new.permission), "account added");
         self.account(id).await
     }
 
@@ -154,6 +156,16 @@ impl Engine {
             .call(move |conn| store::account(conn, id))
             .await?
             .ok_or_else(|| Error::NotFound(format!("account {id}")))
+    }
+
+    /// Sets what the engine may do for an account. A change applies at once, also to sends
+    /// already queued: they are checked again when delivery starts.
+    ///
+    /// # Errors
+    /// `NotFound` when no account has this id.
+    pub async fn set_permission(&self, account_id: i64, level: Permission) -> Result<Account> {
+        permissions::set(&self.store, account_id, level).await?;
+        self.account(account_id).await
     }
 
     /// Disconnects an account and deletes everything stored for it except its events.
@@ -237,16 +249,21 @@ impl Engine {
         read::message(&self.store, id, options).await
     }
 
-    /// Stores a message to send as a queued job. Nothing is sent until it is delivered.
+    /// Stores a message to send as a job. Nothing is sent until it is delivered. The account's
+    /// permission decides the job's status: `queued` under `full`, `pending_approval` under
+    /// `approval`; under `read_only` nothing is stored.
     ///
     /// # Errors
-    /// `NotFound` for an unknown account; `Invalid` for a message that cannot be sent.
+    /// `NotFound` for an unknown account; `Invalid` for a message that cannot be sent;
+    /// `Denied` when the account is read-only.
     pub async fn submit(&self, message: NewMessage) -> Result<SendJob> {
         send::submit(&self.store, message).await
     }
 
     /// Attempts a queued send now and returns the job with its outcome. A job that is not
-    /// queued is returned unchanged.
+    /// queued is returned unchanged. The account's permission is checked first: under
+    /// `approval` a job that was not approved goes back to `pending_approval`, and under
+    /// `read_only` it fails. Either way nothing is transmitted.
     ///
     /// # Errors
     /// `NotFound` for an unknown send.
@@ -275,6 +292,24 @@ impl Engine {
     /// `NotFound` for an unknown send; `Invalid` when its status does not allow a retry.
     pub async fn retry_send(&self, id: i64, resend_unknown: bool) -> Result<SendJob> {
         send::retry_send(&self.store, id, resend_unknown).await
+    }
+
+    /// Approves a send held for approval and queues it. The message is sent exactly as it was
+    /// submitted. Delivery happens separately, through `deliver` or the service.
+    ///
+    /// # Errors
+    /// `NotFound` for an unknown send; `Invalid` when it is not pending approval;
+    /// `Denied` when the account is read-only.
+    pub async fn approve_send(&self, id: i64) -> Result<SendJob> {
+        send::approve(&self.store, id).await
+    }
+
+    /// Rejects a send held for approval. It is never sent and cannot be retried.
+    ///
+    /// # Errors
+    /// `NotFound` for an unknown send; `Invalid` when it is not pending approval.
+    pub async fn reject_send(&self, id: i64) -> Result<SendJob> {
+        send::reject(&self.store, id).await
     }
 
     /// Attempts every queued send and returns how many were attempted.
@@ -345,5 +380,6 @@ fn naming(kind: &str, server: &Server, error: Error) -> Error {
         Error::Network(d) => Error::Network(at(d)),
         Error::Protocol(d) => Error::Protocol(at(d)),
         Error::Storage(d) => Error::Storage(at(d)),
+        Error::Denied(d) => Error::Denied(at(d)),
     }
 }

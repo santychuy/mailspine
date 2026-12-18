@@ -79,6 +79,21 @@ pub struct NewAccount {
     pub password: String,
     pub imap: Server,
     pub smtp: Server,
+    pub permission: Permission,
+}
+
+/// What the engine may do for an account. Reading and syncing are allowed at every level;
+/// the level gates sending, including sends the service delivers in the background.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Permission {
+    /// Nothing is sent: a new send is refused and a queued one fails.
+    ReadOnly,
+    /// A send is held as `pending_approval` until the owner approves it.
+    #[default]
+    Approval,
+    /// A send is delivered without asking.
+    Full,
 }
 
 /// Whether the engine can currently reach an account.
@@ -103,6 +118,7 @@ pub struct Account {
     pub imap: Server,
     pub smtp: Server,
     pub state: AccountState,
+    pub permission: Permission,
     /// Why the account is not `ok`, in the server's or the system's words.
     pub last_error: Option<String>,
     /// When a full sync of every folder last finished without error.
@@ -264,6 +280,8 @@ pub struct NewMessage {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum SendStatus {
+    /// Held until the owner approves or rejects it, because the account's permission is `approval`.
+    PendingApproval,
     /// Stored, not yet attempted.
     Queued,
     /// An attempt is in progress.
@@ -275,6 +293,8 @@ pub enum SendStatus {
     /// The connection broke after the message was transmitted and before the server answered.
     /// It may or may not have been sent. The engine never retries this on its own.
     Unknown,
+    /// The owner rejected it. Never sent, and cannot be retried.
+    Rejected,
 }
 
 /// Whether a copy of a sent message was saved to the account's Sent folder.
@@ -303,6 +323,8 @@ pub struct SendJob {
     pub recipients: Vec<String>,
     pub subject: String,
     pub sent_copy: SentCopy,
+    /// When the owner approved it. Set only for a send that was held for approval.
+    pub approved_at: Option<Timestamp>,
     pub created_at: Timestamp,
     pub updated_at: Timestamp,
 }
@@ -326,6 +348,10 @@ pub enum EventKind {
     SendUpdated,
     /// An account's state changed. `data`: `state`, `error`.
     AccountState,
+    /// An account's permission changed. `data`: `from`, `to`.
+    PermissionChanged,
+    /// An action was refused by the account's permission. `data`: `action`, `permission`.
+    ActionDenied,
 }
 
 /// Something that happened, in the order it was recorded. `id` is the cursor.
@@ -352,6 +378,8 @@ pub enum Error {
     Protocol(String),
     /// The local database failed.
     Storage(String),
+    /// The account's permission does not allow the action.
+    Denied(String),
 }
 
 impl fmt::Display for Error {
@@ -363,6 +391,7 @@ impl fmt::Display for Error {
             Self::Network(detail) => ("network error", detail),
             Self::Protocol(detail) => ("protocol error", detail),
             Self::Storage(detail) => ("storage error", detail),
+            Self::Denied(detail) => ("permission denied", detail),
         };
         write!(f, "{kind}: {detail}")
     }

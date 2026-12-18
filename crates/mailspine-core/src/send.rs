@@ -9,12 +9,13 @@ use crate::model::{
     Account, AccountState, Error, EventKind, FolderRole, NewMessage, Result, SendJob, SendStatus,
     SentCopy, Timestamp,
 };
+use crate::permissions::{self, Action, Decision, Permit};
 use crate::smtp::{self, Outcome};
 use crate::store::{self, Store};
 use crate::{imap, naming};
 
 const COLUMNS: &str = "id, account_id, status, error, attempts, message_id, recipients_json, \
-     subject, sent_copy, created_at, updated_at";
+     subject, sent_copy, created_at, updated_at, approved_at";
 
 /// The longest one delivery attempt may take, from connecting to the server's final reply.
 const ATTEMPT: Duration = Duration::from_mins(5);
@@ -35,11 +36,12 @@ pub(crate) async fn submit(store: &Store, message: NewMessage) -> Result<SendJob
     let account_id = message.account_id;
     let job = store
         .call(move |conn| {
-            let Some(account) = store::account(conn, account_id)? else {
+            let tx = store::write(conn)?;
+            let Some(account) = store::account(&tx, account_id)? else {
                 return Ok(Err(Error::NotFound(format!("account {account_id}"))));
             };
             if let Some(key) = &message.idempotency_key
-                && let Some(job) = conn
+                && let Some(job) = tx
                     .query_row(
                         &format!(
                             "SELECT {COLUMNS} FROM sends WHERE account_id = ?1 AND idempotency_key = ?2"
@@ -51,9 +53,18 @@ pub(crate) async fn submit(store: &Store, message: NewMessage) -> Result<SendJob
             {
                 return Ok(Ok(job));
             }
+            let status = match permissions::check(&tx, account_id, Action::Send, false)? {
+                (_, Decision::Allow(_)) => SendStatus::Queued,
+                (_, Decision::Hold) => SendStatus::PendingApproval,
+                (level, Decision::Deny) => {
+                    let denied = permissions::deny(&tx, account_id, level, Action::Send)?;
+                    tx.commit()?;
+                    return Ok(Err(denied));
+                }
+            };
             let parent = match message.reply_to_message {
                 None => None,
-                Some(id) => match parent(conn, account_id, id)? {
+                Some(id) => match parent(&tx, account_id, id)? {
                     Some(parent) => Some(parent),
                     None => return Ok(Err(Error::NotFound(format!("message {id}")))),
                 },
@@ -65,14 +76,13 @@ pub(crate) async fn submit(store: &Store, message: NewMessage) -> Result<SendJob
             };
             let recipients: Vec<&String> = to.iter().chain(&cc).chain(&bcc).collect();
             let now = Timestamp::now().0;
-            let tx = store::write(conn)?;
             tx.execute(
                 "INSERT INTO sends (account_id, status, message_id, mail_from, recipients_json, \
                  subject, raw, sent_copy, idempotency_key, created_at, updated_at) \
                  VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?10)",
                 params![
                     account_id,
-                    store::to_text(SendStatus::Queued),
+                    store::to_text(status),
                     message_id,
                     account.email,
                     serde_json::json!(recipients).to_string(),
@@ -84,9 +94,13 @@ pub(crate) async fn submit(store: &Store, message: NewMessage) -> Result<SendJob
                 ],
             )?;
             let id = tx.last_insert_rowid();
-            updated(&tx, id, account_id, SendStatus::Queued)?;
+            updated(&tx, id, account_id, status)?;
             tx.commit()?;
-            tracing::info!(send_id = id, account_id, recipients = recipients.len(), bytes = raw.len(), "send queued");
+            if status == SendStatus::PendingApproval {
+                tracing::info!(send_id = id, account_id, recipients = recipients.len(), bytes = raw.len(), "send held for approval");
+            } else {
+                tracing::info!(send_id = id, account_id, recipients = recipients.len(), bytes = raw.len(), "send queued");
+            }
             load(conn, id).map(Ok)
         })
         .await??;
@@ -94,11 +108,11 @@ pub(crate) async fn submit(store: &Store, message: NewMessage) -> Result<SendJob
 }
 
 pub(crate) async fn deliver(store: &Store, send_id: i64) -> Result<SendJob> {
-    let Some(claim) = store.call(move |conn| claim(conn, send_id)).await? else {
+    let Some((claim, permit)) = store.call(move |conn| claim(conn, send_id)).await? else {
         return send(store, send_id).await;
     };
     let started = Instant::now();
-    let (outcome, auth_failed) = attempt(&claim).await;
+    let (outcome, auth_failed) = attempt(&claim, &permit).await;
     let (status, error) = match outcome {
         Outcome::Sent => (SendStatus::Sent, None),
         Outcome::Failed(e) => (SendStatus::Failed, Some(e)),
@@ -147,7 +161,7 @@ pub(crate) async fn deliver(store: &Store, send_id: i64) -> Result<SendJob> {
         "send attempted"
     );
     if status == SendStatus::Sent {
-        save_copy(store, send_id, &claim).await;
+        save_copy(store, send_id, &claim, &permit).await;
     }
     send(store, send_id).await
 }
@@ -228,6 +242,86 @@ pub(crate) async fn retry_send(store: &Store, id: i64, resend_unknown: bool) -> 
     deliver(store, id).await
 }
 
+pub(crate) async fn approve(store: &Store, id: i64) -> Result<SendJob> {
+    store
+        .call(move |conn| {
+            let tx = store::write(conn)?;
+            let Some(account_id) = pending(&tx, id)? else {
+                return Ok(Err(not_pending(&tx, id)?));
+            };
+            if let (level, Decision::Deny) =
+                permissions::check(&tx, account_id, Action::Send, true)?
+            {
+                let denied = permissions::deny(&tx, account_id, level, Action::Send)?;
+                tx.commit()?;
+                return Ok(Err(denied));
+            }
+            transition(
+                &tx,
+                id,
+                account_id,
+                SendStatus::PendingApproval,
+                SendStatus::Queued,
+                None,
+            )?;
+            tx.execute(
+                "UPDATE sends SET approved_at = ?2 WHERE id = ?1",
+                params![id, Timestamp::now().0],
+            )?;
+            tx.commit()?;
+            tracing::info!(send_id = id, account_id, "send approved");
+            load(conn, id).map(Ok)
+        })
+        .await?
+}
+
+pub(crate) async fn reject(store: &Store, id: i64) -> Result<SendJob> {
+    store
+        .call(move |conn| {
+            let tx = store::write(conn)?;
+            let Some(account_id) = pending(&tx, id)? else {
+                return Ok(Err(not_pending(&tx, id)?));
+            };
+            transition(
+                &tx,
+                id,
+                account_id,
+                SendStatus::PendingApproval,
+                SendStatus::Rejected,
+                None,
+            )?;
+            tx.commit()?;
+            tracing::info!(send_id = id, account_id, "send rejected");
+            load(conn, id).map(Ok)
+        })
+        .await?
+}
+
+/// The account of a send waiting for approval, or `None` when it is not waiting.
+fn pending(tx: &Transaction<'_>, id: i64) -> rusqlite::Result<Option<i64>> {
+    tx.query_row(
+        "SELECT account_id FROM sends WHERE id = ?1 AND status = ?2",
+        params![id, store::to_text(SendStatus::PendingApproval)],
+        |row| row.get(0),
+    )
+    .optional()
+}
+
+fn not_pending(tx: &Transaction<'_>, id: i64) -> rusqlite::Result<Error> {
+    let status = tx
+        .query_row("SELECT status FROM sends WHERE id = ?1", [id], |row| {
+            store::get_enum::<SendStatus>(row, 0)
+        })
+        .optional()?;
+    Ok(match status {
+        None => Error::NotFound(format!("send {id}")),
+        Some(status) => Error::Invalid(format!(
+            "send {id} is {}; only a send pending approval can be approved or rejected",
+            store::to_text(status)
+        )),
+    })
+}
+
 pub(crate) async fn deliver_queued(store: &Store) -> Result<u32> {
     let queued = store
         .call(|conn| {
@@ -287,11 +381,14 @@ struct Claim {
     raw: Vec<u8>,
 }
 
-fn claim(conn: &mut Connection, id: i64) -> rusqlite::Result<Option<Claim>> {
+/// Starts an attempt on a queued send, if the account's permission allows it now. Otherwise
+/// the send moves back to `pending_approval` or fails, and nothing is returned to transmit.
+fn claim(conn: &mut Connection, id: i64) -> rusqlite::Result<Option<(Claim, Permit)>> {
     let tx = store::write(conn)?;
-    let Some((account_id, mail_from, recipients, raw)) = tx
+    let Some((account_id, mail_from, recipients, raw, approved)) = tx
         .query_row(
-            "SELECT account_id, mail_from, recipients_json, raw FROM sends WHERE id = ?1",
+            "SELECT account_id, mail_from, recipients_json, raw, approved_at IS NOT NULL \
+             FROM sends WHERE id = ?1",
             [id],
             |row| {
                 Ok((
@@ -299,12 +396,48 @@ fn claim(conn: &mut Connection, id: i64) -> rusqlite::Result<Option<Claim>> {
                     row.get::<_, String>(1)?,
                     json_column::<Vec<String>>(row, 2)?,
                     row.get::<_, Vec<u8>>(3)?,
+                    row.get::<_, bool>(4)?,
                 ))
             },
         )
         .optional()?
     else {
         return Ok(None);
+    };
+    let permit = match permissions::check(&tx, account_id, Action::Send, approved)? {
+        (_, Decision::Allow(permit)) => permit,
+        (_, Decision::Hold) => {
+            if transition(
+                &tx,
+                id,
+                account_id,
+                SendStatus::Queued,
+                SendStatus::PendingApproval,
+                None,
+            )? {
+                tracing::info!(send_id = id, account_id, "queued send held for approval");
+            }
+            tx.commit()?;
+            return Ok(None);
+        }
+        (level, Decision::Deny) => {
+            let blocked = format!(
+                "blocked: {}",
+                permissions::refusal(account_id, level, Action::Send)
+            );
+            if transition(
+                &tx,
+                id,
+                account_id,
+                SendStatus::Queued,
+                SendStatus::Failed,
+                Some(&blocked),
+            )? {
+                tracing::warn!(send_id = id, account_id, permission = %store::to_text(level), "queued send blocked");
+            }
+            tx.commit()?;
+            return Ok(None);
+        }
     };
     let (Some(account), Some(password)) = (
         store::account(&tx, account_id)?,
@@ -327,16 +460,19 @@ fn claim(conn: &mut Connection, id: i64) -> rusqlite::Result<Option<Claim>> {
         [id],
     )?;
     tx.commit()?;
-    Ok(Some(Claim {
-        account,
-        password,
-        mail_from,
-        recipients,
-        raw,
-    }))
+    Ok(Some((
+        Claim {
+            account,
+            password,
+            mail_from,
+            recipients,
+            raw,
+        },
+        permit,
+    )))
 }
 
-async fn attempt(claim: &Claim) -> (Outcome, bool) {
+async fn attempt(claim: &Claim, _: &Permit) -> (Outcome, bool) {
     let parsed = claim
         .recipients
         .iter()
@@ -374,7 +510,7 @@ async fn attempt(claim: &Claim) -> (Outcome, bool) {
 }
 
 /// Runs after the send outcome is recorded, so a failure here only shows in `sent_copy` and the log.
-async fn save_copy(store: &Store, send_id: i64, claim: &Claim) {
+async fn save_copy(store: &Store, send_id: i64, claim: &Claim, permit: &Permit) {
     let account_id = claim.account.id;
     let folder: Result<Option<String>> = store
         .call(move |conn| {
@@ -388,7 +524,7 @@ async fn save_copy(store: &Store, send_id: i64, claim: &Claim) {
         .await;
     let copy = match folder {
         Ok(None) => SentCopy::Skipped,
-        Ok(Some(folder)) => match append(claim, &folder).await {
+        Ok(Some(folder)) => match append(claim, permit, &folder).await {
             Ok(()) => SentCopy::Saved,
             Err(e) => {
                 tracing::warn!(send_id, account_id, error = %e, "saving the sent copy failed");
@@ -414,7 +550,7 @@ async fn save_copy(store: &Store, send_id: i64, claim: &Claim) {
     }
 }
 
-async fn append(claim: &Claim, folder: &str) -> Result<()> {
+async fn append(claim: &Claim, _: &Permit, folder: &str) -> Result<()> {
     let account = &claim.account;
     let mut session = imap::connect(&account.imap, &account.username, &claim.password).await?;
     session
@@ -489,6 +625,7 @@ fn job_from_row(row: &Row<'_>) -> rusqlite::Result<SendJob> {
         sent_copy: store::get_enum(row, 8)?,
         created_at: Timestamp(row.get(9)?),
         updated_at: Timestamp(row.get(10)?),
+        approved_at: row.get::<_, Option<i64>>(11)?.map(Timestamp),
     })
 }
 
